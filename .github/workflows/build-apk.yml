@@ -49,26 +49,72 @@ jobs:
         run: |
           PUB=android/app/src/main/assets/public
           APK=android/app/build/outputs/apk/debug/app-debug.apk
-          emit() { echo "::notice title=$1::$2"; }
+          R=/tmp/report.txt
+          : > "$R"
+          sec() { echo "" >> "$R"; echo "===== $1 =====" >> "$R"; }
 
-          emit ws-count "$(find www -type f 2>/dev/null | wc -l) files under www/"
-          emit ws-lang "$(ls -la www/lang 2>&1 | tr '\n' ' ')"
-          emit pub-count "$(find "$PUB" -type f 2>/dev/null | wc -l) files under assets/public"
-          emit pub-lang "$(ls -la "$PUB/lang" 2>&1 | tr '\n' ' ')"
+          sec "www/lang in workspace"
+          ls -la www/lang >> "$R" 2>&1 || true
 
-          find android/app/build/intermediates -type d -iname '*asset*' 2>/dev/null | head -8 | while IFS= read -r d; do
-            emit merged-dir "$d :: $(find "$d" -type f 2>/dev/null | wc -l) files :: traineddata=$(find "$d" -iname '*traineddata*' 2>/dev/null | wc -l)"
+          sec "assets/public files"
+          find "$PUB" -type f 2>/dev/null | sort >> "$R" || true
+
+          sec "assets/public/lang sizes"
+          ls -la "$PUB/lang" >> "$R" 2>&1 || true
+
+          sec "merged/compressed assets dirs"
+          find android/app/build/intermediates -type d \( -iname '*asset*' \) 2>/dev/null | sort >> "$R" || true
+          for d in android/app/build/intermediates/assets android/app/build/intermediates/compressed_assets/debug/out/assets; do
+            echo "--- $d ---" >> "$R"
+            find "$d" -type f 2>/dev/null | sort | while IFS= read -r f; do
+              echo "$(stat -c%s "$f") $f" >> "$R"
+            done || true
           done
 
+          sec "traineddata anywhere in intermediates"
+          find android/app/build/intermediates -iname '*traineddata*' -exec ls -la {} \; >> "$R" 2>&1 || true
+
           if [ -f "$APK" ]; then
-            emit apk-ignore-pattern "$(grep -n 'ignoreAssetsPattern' android/app/build.gradle | tr '\n' ' ')"
-            emit apk-public-count "$(unzip -Z1 "$APK" | grep -c '^assets/public/')"
-            emit apk-public-list "$(unzip -Z1 "$APK" | grep '^assets/public/' | sort | tr '\n' ' ')"
-            emit apk-lang-entries "$(unzip -Z1 "$APK" | grep -i 'lang\|trained' | tr '\n' ' ')"
-            emit apk-manifest-launcher "$(unzip -p "$APK" AndroidManifest.xml | strings | grep -c 'LAUNCHER')"
-            emit apk-manifest-launcher16 "$(unzip -p "$APK" AndroidManifest.xml | strings -el | grep -c 'LAUNCHER')"
-            emit apk-manifest-mainact "$(unzip -p "$APK" AndroidManifest.xml | strings | grep -c 'MainActivity')"
+            sec "APK all assets entries (name + size)"
+            python3 - "$APK" >> "$R" 2>&1 <<'PY'
+          import sys, zipfile
+          z = zipfile.ZipFile(sys.argv[1])
+          names = z.namelist()
+          print("TOTAL ENTRIES:", len(names))
+          print("--- assets/ entries ---")
+          for i in z.infolist():
+              if i.filename.startswith('assets/'):
+                  print(f"{i.file_size:>9}  {i.filename}")
+          print("--- lang/trained matches anywhere ---")
+          print([n for n in names if 'lang' in n.lower() or 'trained' in n.lower()])
+          print("--- AndroidManifest.xml string probes ---")
+          try:
+              data = z.read('AndroidManifest.xml')
+              print("manifest bytes:", len(data))
+              for probe in [b'LAUNCHER', b'action.MAIN', b'MainActivity', b'android.intent.category.LAUNCHER']:
+                  print(probe, "utf8:", probe in data, "| utf16:", probe.decode().encode('utf-16-le') in data)
+          except KeyError:
+              print("AndroidManifest.xml NOT FOUND IN APK")
+          PY
+            sec "aapt badging (full)"
+            AAPT="$(ls "$ANDROID_HOME"/build-tools/*/aapt 2>/dev/null | sort -V | tail -1)"
+            [ -n "$AAPT" ] && "$AAPT" dump badging "$APK" >> "$R" 2>&1 || echo "aapt not available" >> "$R"
+            sec "aapt2 link assets flags used by AGP"
+            grep -rn 'ignoreAssetsPattern' android/app/build.gradle >> "$R" 2>&1 || true
+          else
+            sec "APK MISSING"
+            ls -la android/app/build/outputs/apk/debug/ >> "$R" 2>&1 || true
           fi
+
+          # publish the report back to the branch so it can be read offline
+          cp "$R" ci-build-report.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add ci-build-report.txt
+          git commit -m "ci: build diagnostics report [skip ci]" >> "$R" 2>&1 || echo "no changes to commit"
+          if git diff-index --quiet HEAD -- ci-build-report.txt 2>/dev/null; then :; fi
+          git push >> "$R" 2>&1 || git push origin "HEAD:refs/heads/${GITHUB_REF_NAME:-$GITHUB_REF}" >> "$R" 2>&1 || echo "push failed"
+          wc -l "$R"
 
       - name: Verify APK
         run: |

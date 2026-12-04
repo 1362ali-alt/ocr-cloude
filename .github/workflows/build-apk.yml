@@ -46,45 +46,138 @@ jobs:
 
       - name: Verify APK
         run: |
-          set -e
           APK=android/app/build/outputs/apk/debug/app-debug.apk
-          test -f "$APK"
+          FAIL=0
+          fail() { echo "::error title=$1::$2"; FAIL=1; }
+          note() { echo "::notice title=$1::$2"; }
+
+          test -f "$APK" || { fail missing-apk "$APK not found"; exit 1; }
           ls -lh "$APK"
           SIZE=$(stat -c%s "$APK")
-          echo "APK size: $SIZE bytes"
-          [ "$SIZE" -gt 5000000 ] || { echo "APK suspiciously small"; exit 1; }
+          note apk-size "$SIZE bytes"
+          [ "$SIZE" -gt 5000000 ] || fail apk-too-small "APK suspiciously small: $SIZE bytes"
 
           AAPT="$(ls "$ANDROID_HOME"/build-tools/*/aapt 2>/dev/null | sort -V | tail -1)"
-          echo "Using aapt: $AAPT"
-          "$AAPT" dump badging "$APK" > /tmp/badging.txt
-          head -n 12 /tmp/badging.txt
+          [ -n "$AAPT" ] && [ -x "$AAPT" ] || AAPT="$(command -v aapt || true)"
+          if [ -n "$AAPT" ] && "$AAPT" dump badging "$APK" > /tmp/badging.txt 2>/tmp/badging.err; then
+            grep -q "package: name='ir.judge.caseocr'" /tmp/badging.txt || fail bad-package "package id mismatch"
+            grep -q "launchable-activity: name='ir.judge.caseocr.MainActivity'" /tmp/badging.txt || fail no-launcher "launcher activity missing"
+            grep -q "sdkVersion:'22'" /tmp/badging.txt || fail min-sdk "unexpected minSdk"
+            grep -q "targetSdkVersion:'34'" /tmp/badging.txt || fail target-sdk "unexpected targetSdk"
+            grep -q "application-label:'پرونده‌خوان'" /tmp/badging.txt || fail app-label "app label mismatch"
+            echo "badging checks passed"
+          else
+            fail aapt-failed "aapt badging failed"
+          fi
 
-          grep -q "package: name='ir.judge.caseocr'" /tmp/badging.txt || { echo "bad package id"; exit 1; }
-          grep -q "launchable-activity" /tmp/badging.txt || { echo "no launchable activity"; exit 1; }
-          grep -q "sdkVersion:'22'" /tmp/badging.txt || { echo "unexpected minSdk"; exit 1; }
+          echo "--- APK entries check (python) ---"
+          if ! python3 - "$APK" <<'PY'
+          import sys, zipfile
+          z = zipfile.ZipFile(sys.argv[1])
+          names = z.namelist()
+          print("total entries:", len(names))
+          required = [
+              "AndroidManifest.xml", "classes.dex", "resources.arsc",
+              "assets/capacitor.config.json",
+              "assets/public/index.html", "assets/public/app.js", "assets/public/sw.js",
+              "assets/public/manifest.json",
+              "assets/public/lib/tesseract.min.js", "assets/public/lib/worker.min.js",
+              "assets/public/core/tesseract-core-lstm.wasm",
+              "assets/public/core/tesseract-core-simd-lstm.wasm",
+              "assets/public/core/tesseract-core-lstm.wasm.js",
+              "assets/public/core/tesseract-core-simd-lstm.wasm.js",
+              # language models: shipped uncompressed; AGP strips .gz during merge,
+              # so the app requests them as plain .traineddata (gzip:false)
+              "assets/public/lang/fas.traineddata",
+              "assets/public/lang/ara.traineddata",
+              "assets/public/lang/eng.traineddata",
+          ]
+          missing = [f for f in required if f not in names]
+          for f in required:
+              if f in names:
+                  print(f"  OK {z.getinfo(f).file_size:>9}  {f}")
+          bad = z.testzip()
+          if bad:
+              print("CORRUPT ENTRY:", bad)
+              missing.append(bad)
+          if not any(n.startswith("META-INF/") for n in names):
+              print("WARNING: no META-INF entries (v2-only signing?)")
+          if missing:
+              print("MISSING:", missing)
+              sys.exit(1)
+          print("all required entries present, zip integrity OK")
+          PY
+          then fail apk-contents "APK is missing required files or zip is corrupt"; fi
 
-          echo "--- APK contents sanity check ---"
-          unzip -l "$APK" > /tmp/apk_list.txt
-          for f in AndroidManifest.xml classes.dex resources.arsc \
-                   assets/capacitor.config.json \
-                   assets/public/index.html \
-                   assets/public/app.js \
-                   assets/public/sw.js \
-                   assets/public/manifest.json \
-                   assets/public/lib/tesseract.min.js \
-                   assets/public/lib/worker.min.js \
-                   assets/public/core/tesseract-core-lstm.wasm \
-                   assets/public/core/tesseract-core-simd-lstm.wasm \
-                   assets/public/lang/fas.traineddata.gz \
-                   assets/public/lang/ara.traineddata.gz \
-                   assets/public/lang/eng.traineddata.gz; do
-            grep -q " $f$" /tmp/apk_list.txt || { echo "MISSING: $f"; exit 1; }
-          done
-          echo "All expected files are bundled in the APK."
+          if [ "$FAIL" -ne 0 ]; then
+            echo "::error title=verify::APK verification failed"
+            exit 1
+          fi
+          echo "APK verification passed."
 
-          META-INF=$(grep -c "META-INF/" /tmp/apk_list.txt || true)
-          [ "$META-INF" -gt 0 ] || { echo "APK is not signed (no META-INF)"; exit 1; }
-          echo "Signature entries present: $META-INF"
+      - name: Verify APK signature (apksigner)
+        run: |
+          BT="$(dirname "$(ls "$ANDROID_HOME"/build-tools/*/aapt | sort -V | tail -1)")"
+          echo "Using build-tools: $BT"
+          "$BT/apksigner" verify --verbose android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: OCR smoke test (bundled WASM core + language models)
+        run: |
+          set -e
+          WORK=/tmp/ocrtest
+          mkdir -p "$WORK" && cd "$WORK"
+          npm init -y >/dev/null 2>&1
+          npm install tesseract.js@5 --no-audit --no-fund --loglevel=error
+          python3 -m pip install --quiet pillow 2>/dev/null || python3 -m pip install --quiet --break-system-packages pillow
+          python3 - <<'PY'
+          from PIL import Image, ImageDraw, ImageFont
+          img = Image.new('RGB', (760, 140), 'white')
+          d = ImageDraw.Draw(img)
+          try:
+              font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 64)
+          except Exception:
+              font = ImageFont.load_default(size=48)
+          d.text((24, 34), "OCR TEST 12345", fill='black', font=font)
+          img.save('/tmp/ocrtest/test.png')
+          print('test image created')
+          PY
+          cat > /tmp/ocrtest/smoke.js <<'JS'
+          const Tesseract = require('tesseract.js');
+          const path = require('path');
+          const REPO = process.env.GITHUB_WORKSPACE;
+          const opts = {
+            corePath: path.join(REPO, 'www/core'),
+            langPath: path.join(REPO, 'www/lang'),
+            gzip: false,
+            cacheMethod: 'none',
+          };
+          (async () => {
+            // 1) full end-to-end recognition using the exact bundled core + model
+            const w = await Tesseract.createWorker('eng', 1, opts);
+            const { data } = await w.recognize('/tmp/ocrtest/test.png');
+            const text = (data.text || '').trim();
+            console.log('eng recognized:', JSON.stringify(text));
+            await w.terminate();
+            if (!/OCR/i.test(text) && !/12345/.test(text)) {
+              console.error('ENG OCR SMOKE TEST FAILED');
+              process.exit(1);
+            }
+            // 2) Persian model loads and initializes with the bundled core
+            const w2 = await Tesseract.createWorker('fas', 1, opts);
+            await w2.terminate();
+            console.log('fas model loaded OK');
+            console.log('OCR SMOKE TEST PASSED');
+          })().catch(e => { console.error(e); process.exit(1); });
+          JS
+          cd /tmp/ocrtest && node smoke.js
+
+      - name: Upload build artifact (always)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: case-ocr-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: warn
 
       - name: Publish GitHub Release
         env:
@@ -104,6 +197,7 @@ jobs:
 
           - package: ir.judge.caseocr
           - minSdk 22 (اندروید ۵٫۱ به بالا)، targetSdk 34
+          - مدل‌های زبانی فارسی/عربی/انگلیسی داخل APK هستند (کاملاً آفلاین)
           - امضا: کلید دیباگ (فقط برای تست و استفاده شخصی — نه انتشار در گوگل‌پلی)
           - بیلد شده از کامیت $SHORT_SHA توسط GitHub Actions
           - فایل .sha256 برای بررسی یکپارچگی دانلود همراه است
@@ -116,10 +210,3 @@ jobs:
             --notes-file dist/notes.md \
             dist/case-ocr-v1.0.0-debug.apk \
             dist/case-ocr-v1.0.0-debug.apk.sha256
-
-      - name: Upload build artifact (backup)
-        uses: actions/upload-artifact@v4
-        with:
-          name: case-ocr-debug-apk
-          path: dist/case-ocr-v1.0.0-debug.apk
-          if-no-files-found: error

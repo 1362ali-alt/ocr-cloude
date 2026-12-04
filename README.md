@@ -25,7 +25,7 @@
 │   ├── manifest.json       # مانیفست PWA
 │   ├── lib/                # tesseract.js + worker
 │   ├── core/               # هستهٔ WASM تسرکت (LSTM / SIMD-LSTM)
-│   └── lang/               # مدل‌های زبانی: fas، ara، eng (فشرده)
+│   └── lang/               # مدل‌های زبانی: fas، ara، eng
 ├── android/                # پروژهٔ نیتیو Android (تولیدشده با Capacitor)
 ├── capacitor.config.json   # تنظیمات کپاسیتور (appId: ir.judge.caseocr)
 ├── package.json

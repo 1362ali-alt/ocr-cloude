@@ -82,11 +82,11 @@ let sched=null,schedLang='';
 async function getScheduler(lang,n){
   if(sched&&schedLang===lang)return sched;
   if(sched)await sched.terminate();
-  sched=Tesseract.createScheduler();schedLang=lang;
-  const simd=await detectSIMD();
-  const ws=await Promise.all(Array.from({length:n},()=>Tesseract.createWorker(lang,1,{
-    workerPath:'lib/worker.min.js',corePath:'core/',langPath:'lang',gzip:true,workerBlobURL:false,
-    cacheMethod:'none',logger:()=>{}})));
+    sched=Tesseract.createScheduler();schedLang=lang;
+    const simd=await detectSIMD();
+    const ws=await Promise.all(Array.from({length:n},()=>Tesseract.createWorker(lang,1,{
+      workerPath:'lib/worker.min.js',corePath:'core/',langPath:'lang',gzip:false,workerBlobURL:false,
+      cacheMethod:'none',logger:()=>{}})));
   for(const w of ws){await w.setParameters({preserve_interword_spaces:'1',tessedit_pageseg_mode:'3'});sched.addWorker(w);}
   return sched;
 }

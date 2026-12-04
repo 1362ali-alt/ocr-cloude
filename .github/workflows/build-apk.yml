@@ -115,6 +115,62 @@ jobs:
           fi
           echo "APK verification passed."
 
+      - name: Verify APK signature (apksigner)
+        run: |
+          BT="$(dirname "$(ls "$ANDROID_HOME"/build-tools/*/aapt | sort -V | tail -1)")"
+          echo "Using build-tools: $BT"
+          "$BT/apksigner" verify --verbose android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: OCR smoke test (bundled WASM core + language models)
+        run: |
+          set -e
+          WORK=/tmp/ocrtest
+          mkdir -p "$WORK" && cd "$WORK"
+          npm init -y >/dev/null 2>&1
+          npm install tesseract.js@5 --no-audit --no-fund --loglevel=error
+          python3 -m pip install --quiet pillow 2>/dev/null || python3 -m pip install --quiet --break-system-packages pillow
+          python3 - <<'PY'
+          from PIL import Image, ImageDraw, ImageFont
+          img = Image.new('RGB', (760, 140), 'white')
+          d = ImageDraw.Draw(img)
+          try:
+              font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 64)
+          except Exception:
+              font = ImageFont.load_default(size=48)
+          d.text((24, 34), "OCR TEST 12345", fill='black', font=font)
+          img.save('/tmp/ocrtest/test.png')
+          print('test image created')
+          PY
+          cat > /tmp/ocrtest/smoke.js <<'JS'
+          const Tesseract = require('tesseract.js');
+          const path = require('path');
+          const REPO = process.env.GITHUB_WORKSPACE;
+          const opts = {
+            corePath: path.join(REPO, 'www/core'),
+            langPath: path.join(REPO, 'www/lang'),
+            gzip: false,
+            cacheMethod: 'none',
+          };
+          (async () => {
+            // 1) full end-to-end recognition using the exact bundled core + model
+            const w = await Tesseract.createWorker('eng', 1, opts);
+            const { data } = await w.recognize('/tmp/ocrtest/test.png');
+            const text = (data.text || '').trim();
+            console.log('eng recognized:', JSON.stringify(text));
+            await w.terminate();
+            if (!/OCR/i.test(text) && !/12345/.test(text)) {
+              console.error('ENG OCR SMOKE TEST FAILED');
+              process.exit(1);
+            }
+            // 2) Persian model loads and initializes with the bundled core
+            const w2 = await Tesseract.createWorker('fas', 1, opts);
+            await w2.terminate();
+            console.log('fas model loaded OK');
+            console.log('OCR SMOKE TEST PASSED');
+          })().catch(e => { console.error(e); process.exit(1); });
+          JS
+          cd /tmp/ocrtest && node smoke.js
+
       - name: Upload build artifact (always)
         if: always()
         uses: actions/upload-artifact@v4

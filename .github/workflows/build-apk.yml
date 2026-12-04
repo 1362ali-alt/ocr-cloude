@@ -44,6 +44,32 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon --stacktrace
 
+      - name: Diagnose assets packaging
+        if: always()
+        run: |
+          PUB=android/app/src/main/assets/public
+          APK=android/app/build/outputs/apk/debug/app-debug.apk
+          emit() { echo "::notice title=$1::$2"; }
+
+          emit ws-count "$(find www -type f 2>/dev/null | wc -l) files under www/"
+          emit ws-lang "$(ls -la www/lang 2>&1 | tr '\n' ' ')"
+          emit pub-count "$(find "$PUB" -type f 2>/dev/null | wc -l) files under assets/public"
+          emit pub-lang "$(ls -la "$PUB/lang" 2>&1 | tr '\n' ' ')"
+
+          find android/app/build/intermediates -type d -iname '*asset*' 2>/dev/null | head -8 | while IFS= read -r d; do
+            emit merged-dir "$d :: $(find "$d" -type f 2>/dev/null | wc -l) files :: traineddata=$(find "$d" -iname '*traineddata*' 2>/dev/null | wc -l)"
+          done
+
+          if [ -f "$APK" ]; then
+            emit apk-ignore-pattern "$(grep -n 'ignoreAssetsPattern' android/app/build.gradle | tr '\n' ' ')"
+            emit apk-public-count "$(unzip -Z1 "$APK" | grep -c '^assets/public/')"
+            emit apk-public-list "$(unzip -Z1 "$APK" | grep '^assets/public/' | sort | tr '\n' ' ')"
+            emit apk-lang-entries "$(unzip -Z1 "$APK" | grep -i 'lang\|trained' | tr '\n' ' ')"
+            emit apk-manifest-launcher "$(unzip -p "$APK" AndroidManifest.xml | strings | grep -c 'LAUNCHER')"
+            emit apk-manifest-launcher16 "$(unzip -p "$APK" AndroidManifest.xml | strings -el | grep -c 'LAUNCHER')"
+            emit apk-manifest-mainact "$(unzip -p "$APK" AndroidManifest.xml | strings | grep -c 'MainActivity')"
+          fi
+
       - name: Verify APK
         run: |
           APK=android/app/build/outputs/apk/debug/app-debug.apk

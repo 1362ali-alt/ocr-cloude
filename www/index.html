@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0f3d3e">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<title>اسکنر پرونده قضایی</title>
+<style>
+:root{--bg:#f4f1ea;--card:#fff;--ink:#1b2a2a;--mut:#667;--pri:#0f3d3e;--acc:#c8962e;--line:#ddd6c6;--ok:#2e7d4f;--err:#b3261e}
+@media (prefers-color-scheme:dark){:root{--bg:#121818;--card:#1c2525;--ink:#e8ece9;--mut:#9aa7a4;--pri:#4fb0a8;--acc:#e0b04a;--line:#2d3a3a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:Vazirmatn,Tahoma,"Segoe UI",sans-serif;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+header{background:#0f3d3e;color:#fff;padding:14px 16px;display:flex;justify-content:space-between;align-items:center;position:sticky;top:0;z-index:5}
+header h1{font-size:17px;margin:0}header small{opacity:.8}
+main{max-width:900px;margin:0 auto;padding:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;margin-bottom:12px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+button,.btn{font:inherit;border:0;border-radius:10px;padding:11px 14px;background:var(--pri);color:#fff;cursor:pointer;font-weight:600}
+@media (prefers-color-scheme:dark){button,.btn{color:#0b1414}}
+button.sec,.btn.sec{background:transparent;color:var(--ink);border:1px solid var(--line)}
+button.acc{background:var(--acc);color:#1b1500}
+button:disabled{opacity:.45}
+.big{flex:1;min-width:140px;text-align:center;padding:16px 10px;font-size:16px}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:8px;margin-top:10px}
+.th{position:relative;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:#000}
+.th img{width:100%;aspect-ratio:3/4;object-fit:cover;display:block}
+.th .n{position:absolute;top:4px;right:4px;background:rgba(0,0,0,.7);color:#fff;border-radius:6px;padding:1px 7px;font-size:12px}
+.th .st{position:absolute;bottom:34px;left:4px;font-size:11px;background:rgba(0,0,0,.7);color:#fff;border-radius:6px;padding:1px 6px}
+.th .ac{display:flex;background:var(--card)}
+.th .ac button{flex:1;padding:6px 0;border-radius:0;background:transparent;color:var(--ink);font-size:15px}
+label{font-size:13px;color:var(--mut)}
+select,textarea,input[type=text]{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:9px;width:100%}
+textarea{min-height:90px;resize:vertical}
+#out{min-height:320px;font-size:15px;line-height:1.9;white-space:pre-wrap}
+.bar{height:8px;background:var(--line);border-radius:8px;overflow:hidden;margin-top:8px}
+.bar>i{display:block;height:100%;width:0;background:var(--acc);transition:width .2s}
+#status{font-size:13px;color:var(--mut);margin-top:6px}
+.chip{display:inline-block;padding:2px 9px;border-radius:99px;font-size:12px;background:var(--bg);border:1px solid var(--line);color:var(--mut)}
+</style>
+</head>
+<body>
+<header><h1>اسکنر و استخراج متن پرونده</h1><small id="net">آفلاین‌آماده</small></header>
+<main>
+<div class="card">
+  <div class="row">
+    <label class="btn big acc" for="cam">📷 عکس‌برداری</label>
+    <label class="btn big sec" for="gal">🖼 انتخاب از گالری</label>
+  </div>
+  <input id="cam" type="file" accept="image/*" capture="environment" hidden>
+  <input id="gal" type="file" accept="image/*" multiple hidden>
+  <div class="row" style="margin-top:8px"><span class="chip" id="count">۰ / ۵۰ صفحه</span>
+    <button class="sec" id="clear">پاک کردن همه</button></div>
+  <div id="grid"></div>
+</div>
+
+<div class="card">
+  <div class="row">
+    <div style="flex:1;min-width:150px"><label>زبان OCR</label>
+      <select id="lang"><option value="fas+eng">فارسی + انگلیسی (پیشنهادی)</option><option value="fas+ara+eng">فارسی + عربی + انگلیسی</option><option value="ara+eng">عربی + انگلیسی</option><option value="eng">انگلیسی</option></select></div>
+    <div style="flex:1;min-width:150px"><label>بهبود تصویر</label>
+      <select id="enh"><option value="auto">خودکار (پیشنهادی)</option><option value="bw">سیاه‌وسفید قوی (برای سایه/کپی تیره)</option><option value="gray">فقط خاکستری</option></select></div>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <label><input type="checkbox" id="tables" checked> تشخیص ستون/جدول با ‹ | ›</label>
+    <label><input type="checkbox" id="pg" checked> علامت‌گذاری شروع هر صفحه</label>
+  </div>
+  <button class="big" id="go" style="width:100%;margin-top:10px" disabled>استخراج متن همه صفحات</button>
+  <div class="bar"><i id="bar"></i></div><div id="status"></div>
+</div>
+
+<div class="card">
+  <label>پرامپت (بالای متن قرار می‌گیرد)</label>
+  <textarea id="prompt" placeholder="مثلاً: با نقش یک دستیار حقوقی، خلاصهٔ پرونده، خواسته، دلایل و نکات کارشناسی را استخراج کن…"></textarea>
+  <div class="row" style="margin:10px 0">
+    <button id="copyAll">📋 کپی (پرامپت + متن پرونده)</button>
+    <button class="sec" id="copyTxt">کپی فقط متن</button>
+    <button class="sec" id="dl">ذخیره .txt</button>
+  </div>
+  <label>متن استخراج‌شده (قابل ویرایش)</label>
+  <textarea id="out" dir="auto"></textarea>
+</div>
+</main>
+<script src="lib/tesseract.min.js"></script>
+<script src="app.js"></script>
+</body></html>

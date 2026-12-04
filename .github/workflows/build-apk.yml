@@ -44,78 +44,6 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon --stacktrace
 
-      - name: Diagnose assets packaging
-        if: always()
-        run: |
-          PUB=android/app/src/main/assets/public
-          APK=android/app/build/outputs/apk/debug/app-debug.apk
-          R=/tmp/report.txt
-          : > "$R"
-          sec() { echo "" >> "$R"; echo "===== $1 =====" >> "$R"; }
-
-          sec "www/lang in workspace"
-          ls -la www/lang >> "$R" 2>&1 || true
-
-          sec "assets/public files"
-          find "$PUB" -type f 2>/dev/null | sort >> "$R" || true
-
-          sec "assets/public/lang sizes"
-          ls -la "$PUB/lang" >> "$R" 2>&1 || true
-
-          sec "merged/compressed assets dirs"
-          find android/app/build/intermediates -type d \( -iname '*asset*' \) 2>/dev/null | sort >> "$R" || true
-          for d in android/app/build/intermediates/assets android/app/build/intermediates/compressed_assets/debug/out/assets; do
-            echo "--- $d ---" >> "$R"
-            find "$d" -type f 2>/dev/null | sort | while IFS= read -r f; do
-              echo "$(stat -c%s "$f") $f" >> "$R"
-            done || true
-          done
-
-          sec "traineddata anywhere in intermediates"
-          find android/app/build/intermediates -iname '*traineddata*' -exec ls -la {} \; >> "$R" 2>&1 || true
-
-          if [ -f "$APK" ]; then
-            sec "APK all assets entries (name + size)"
-            python3 - "$APK" >> "$R" 2>&1 <<'PY'
-          import sys, zipfile
-          z = zipfile.ZipFile(sys.argv[1])
-          names = z.namelist()
-          print("TOTAL ENTRIES:", len(names))
-          print("--- assets/ entries ---")
-          for i in z.infolist():
-              if i.filename.startswith('assets/'):
-                  print(f"{i.file_size:>9}  {i.filename}")
-          print("--- lang/trained matches anywhere ---")
-          print([n for n in names if 'lang' in n.lower() or 'trained' in n.lower()])
-          print("--- AndroidManifest.xml string probes ---")
-          try:
-              data = z.read('AndroidManifest.xml')
-              print("manifest bytes:", len(data))
-              for probe in [b'LAUNCHER', b'action.MAIN', b'MainActivity', b'android.intent.category.LAUNCHER']:
-                  print(probe, "utf8:", probe in data, "| utf16:", probe.decode().encode('utf-16-le') in data)
-          except KeyError:
-              print("AndroidManifest.xml NOT FOUND IN APK")
-          PY
-            sec "aapt badging (full)"
-            AAPT="$(ls "$ANDROID_HOME"/build-tools/*/aapt 2>/dev/null | sort -V | tail -1)"
-            [ -n "$AAPT" ] && "$AAPT" dump badging "$APK" >> "$R" 2>&1 || echo "aapt not available" >> "$R"
-            sec "aapt2 link assets flags used by AGP"
-            grep -rn 'ignoreAssetsPattern' android/app/build.gradle >> "$R" 2>&1 || true
-          else
-            sec "APK MISSING"
-            ls -la android/app/build/outputs/apk/debug/ >> "$R" 2>&1 || true
-          fi
-
-          # publish the report back to the branch so it can be read offline
-          cp "$R" ci-build-report.txt
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add ci-build-report.txt
-          git commit -m "ci: build diagnostics report [skip ci]" >> "$R" 2>&1 || echo "no changes to commit"
-          if git diff-index --quiet HEAD -- ci-build-report.txt 2>/dev/null; then :; fi
-          git push >> "$R" 2>&1 || git push origin "HEAD:refs/heads/${GITHUB_REF_NAME:-$GITHUB_REF}" >> "$R" 2>&1 || echo "push failed"
-          wc -l "$R"
-
       - name: Verify APK
         run: |
           APK=android/app/build/outputs/apk/debug/app-debug.apk
@@ -131,59 +59,55 @@ jobs:
 
           AAPT="$(ls "$ANDROID_HOME"/build-tools/*/aapt 2>/dev/null | sort -V | tail -1)"
           [ -n "$AAPT" ] && [ -x "$AAPT" ] || AAPT="$(command -v aapt || true)"
-          note aapt-path "${AAPT:-NOT-FOUND}"
-
           if [ -n "$AAPT" ] && "$AAPT" dump badging "$APK" > /tmp/badging.txt 2>/tmp/badging.err; then
-            echo "--- aapt badging (full) ---"
-            cat /tmp/badging.txt
-            grep -E '^(package|launchable-activity|sdkVersion|targetSdkVersion|application-label)' /tmp/badging.txt | while IFS= read -r l; do
-              echo "::notice title=badging::$l"
-            done
             grep -q "package: name='ir.judge.caseocr'" /tmp/badging.txt || fail bad-package "package id mismatch"
-            grep -q "launchable-activity" /tmp/badging.txt || fail no-launcher "launchable-activity missing from badging"
+            grep -q "launchable-activity: name='ir.judge.caseocr.MainActivity'" /tmp/badging.txt || fail no-launcher "launcher activity missing"
             grep -q "sdkVersion:'22'" /tmp/badging.txt || fail min-sdk "unexpected minSdk"
+            grep -q "targetSdkVersion:'34'" /tmp/badging.txt || fail target-sdk "unexpected targetSdk"
+            grep -q "application-label:'پرونده‌خوان'" /tmp/badging.txt || fail app-label "app label mismatch"
+            echo "badging checks passed"
           else
             fail aapt-failed "aapt badging failed"
-            head -c 400 /tmp/badging.err | tr '\n' ' ' | xargs -0 -I{} echo "::error title=badging-stderr::{}" || true
-            head -c 400 /tmp/badging.txt | tr '\n' '|' | xargs -0 -I{} echo "::warning title=badging-raw::{}" || true
           fi
 
-          echo "--- APK entries ---"
-          unzip -Z1 "$APK" | sort > /tmp/apk_names.txt
-          NENTRIES=$(wc -l < /tmp/apk_names.txt)
-          note apk-entries "$NENTRIES entries"
-          for f in AndroidManifest.xml classes.dex resources.arsc \
-                   assets/capacitor.config.json \
-                   assets/public/index.html \
-                   assets/public/app.js \
-                   assets/public/sw.js \
-                   assets/public/manifest.json \
-                   assets/public/lib/tesseract.min.js \
-                   assets/public/lib/worker.min.js \
-                   assets/public/core/tesseract-core-lstm.wasm \
-                   assets/public/core/tesseract-core-simd-lstm.wasm \
-                   assets/public/lang/fas.traineddata.gz \
-                   assets/public/lang/ara.traineddata.gz \
-                   assets/public/lang/eng.traineddata.gz; do
-            grep -qxF "$f" /tmp/apk_names.txt || fail missing-file "APK is missing $f"
-          done
-          META_INF=$(grep -c '^META-INF/' /tmp/apk_names.txt || true)
-          note meta-inf-entries "$META_INF"
-          [ "$META_INF" -gt 0 ] || echo "::warning title=meta-inf::no META-INF entries (v2-only signing?)"
-
-          echo "--- python structural check ---"
+          echo "--- APK entries check (python) ---"
           if ! python3 - "$APK" <<'PY'
           import sys, zipfile
           z = zipfile.ZipFile(sys.argv[1])
-          bad = z.testzip()
-          print("testzip (first corrupt entry):", bad)
           names = z.namelist()
-          print("entries:", len(names))
-          print("has manifest:", "AndroidManifest.xml" in names)
-          print("has dex:", any(n.startswith("classes") and n.endswith(".dex") for n in names))
-          sys.exit(1 if bad else 0)
+          print("total entries:", len(names))
+          required = [
+              "AndroidManifest.xml", "classes.dex", "resources.arsc",
+              "assets/capacitor.config.json",
+              "assets/public/index.html", "assets/public/app.js", "assets/public/sw.js",
+              "assets/public/manifest.json",
+              "assets/public/lib/tesseract.min.js", "assets/public/lib/worker.min.js",
+              "assets/public/core/tesseract-core-lstm.wasm",
+              "assets/public/core/tesseract-core-simd-lstm.wasm",
+              "assets/public/core/tesseract-core-lstm.wasm.js",
+              "assets/public/core/tesseract-core-simd-lstm.wasm.js",
+              # language models: shipped uncompressed; AGP strips .gz during merge,
+              # so the app requests them as plain .traineddata (gzip:false)
+              "assets/public/lang/fas.traineddata",
+              "assets/public/lang/ara.traineddata",
+              "assets/public/lang/eng.traineddata",
+          ]
+          missing = [f for f in required if f not in names]
+          for f in required:
+              if f in names:
+                  print(f"  OK {z.getinfo(f).file_size:>9}  {f}")
+          bad = z.testzip()
+          if bad:
+              print("CORRUPT ENTRY:", bad)
+              missing.append(bad)
+          if not any(n.startswith("META-INF/") for n in names):
+              print("WARNING: no META-INF entries (v2-only signing?)")
+          if missing:
+              print("MISSING:", missing)
+              sys.exit(1)
+          print("all required entries present, zip integrity OK")
           PY
-          then fail corrupt-apk "zip integrity check failed"; fi
+          then fail apk-contents "APK is missing required files or zip is corrupt"; fi
 
           if [ "$FAIL" -ne 0 ]; then
             echo "::error title=verify::APK verification failed"
@@ -217,6 +141,7 @@ jobs:
 
           - package: ir.judge.caseocr
           - minSdk 22 (اندروید ۵٫۱ به بالا)، targetSdk 34
+          - مدل‌های زبانی فارسی/عربی/انگلیسی داخل APK هستند (کاملاً آفلاین)
           - امضا: کلید دیباگ (فقط برای تست و استفاده شخصی — نه انتشار در گوگل‌پلی)
           - بیلد شده از کامیت $SHORT_SHA توسط GitHub Actions
           - فایل .sha256 برای بررسی یکپارچگی دانلود همراه است

@@ -64,6 +64,7 @@ jobs:
             grep -q "launchable-activity: name='ir.judge.caseocr.MainActivity'" /tmp/badging.txt || fail no-launcher "launcher activity missing"
             grep -q "sdkVersion:'22'" /tmp/badging.txt || fail min-sdk "unexpected minSdk"
             grep -q "targetSdkVersion:'34'" /tmp/badging.txt || fail target-sdk "unexpected targetSdk"
+            grep -q "versionCode='2' versionName='2.0'" /tmp/badging.txt || fail app-version "expected v2.0 package version"
             grep -q "application-label:'پرونده‌خوان'" /tmp/badging.txt || fail app-label "app label mismatch"
             echo "badging checks passed"
           else
@@ -86,11 +87,11 @@ jobs:
               "assets/public/core/tesseract-core-simd-lstm.wasm",
               "assets/public/core/tesseract-core-lstm.wasm.js",
               "assets/public/core/tesseract-core-simd-lstm.wasm.js",
-              # language models: shipped uncompressed; AGP strips .gz during merge,
-              # so the app requests them as plain .traineddata (gzip:false)
-              "assets/public/lang/fas.traineddata",
-              "assets/public/lang/ara.traineddata",
+              # v2 models: AGP expands .gz and removes its suffix in the APK.
               "assets/public/lang/eng.traineddata",
+              "assets/public/lang_best/fas.traineddata",
+              "assets/public/lang_best/ara.traineddata",
+              "assets/public/lang_best/eng.traineddata",
           ]
           missing = [f for f in required if f not in names]
           for f in required:
@@ -121,7 +122,7 @@ jobs:
           echo "Using build-tools: $BT"
           "$BT/apksigner" verify --verbose android/app/build/outputs/apk/debug/app-debug.apk
 
-      - name: OCR smoke test (bundled WASM core + language models)
+      - name: OCR smoke test (PWA gzip models + exact packaged Android assets)
         run: |
           set -e
           WORK=/tmp/ocrtest
@@ -144,32 +145,53 @@ jobs:
           cat > /tmp/ocrtest/smoke.js <<'JS'
           const Tesseract = require('tesseract.js');
           const path = require('path');
-          const REPO = process.env.GITHUB_WORKSPACE;
+          const root = process.argv[2];
+          const gzip = process.argv[3] === 'true';
           const opts = {
-            corePath: path.join(REPO, 'www/core'),
-            langPath: path.join(REPO, 'www/lang'),
-            gzip: false,
+            corePath: path.join(root, 'core'),
+            langPath: path.join(root, 'lang_best'),
+            gzip,
             cacheMethod: 'none',
           };
           (async () => {
-            // 1) full end-to-end recognition using the exact bundled core + model
             const w = await Tesseract.createWorker('eng', 1, opts);
             const { data } = await w.recognize('/tmp/ocrtest/test.png');
             const text = (data.text || '').trim();
-            console.log('eng recognized:', JSON.stringify(text));
+            console.log('English OCR result:', JSON.stringify(text), 'confidence:', data.confidence);
             await w.terminate();
-            if (!/OCR/i.test(text) && !/12345/.test(text)) {
-              console.error('ENG OCR SMOKE TEST FAILED');
-              process.exit(1);
+            if (!/OCR/i.test(text) || !/12345/.test(text)) {
+              throw new Error('English OCR smoke test failed');
             }
-            // 2) Persian model loads and initializes with the bundled core
-            const w2 = await Tesseract.createWorker('fas', 1, opts);
-            await w2.terminate();
-            console.log('fas model loaded OK');
-            console.log('OCR SMOKE TEST PASSED');
+            for (const lang of ['fas', 'ara']) {
+              const worker = await Tesseract.createWorker(lang, 1, opts);
+              await worker.terminate();
+              console.log(lang + ' model loaded OK');
+            }
+            console.log('OCR SMOKE TEST PASSED; gzip=' + gzip);
           })().catch(e => { console.error(e); process.exit(1); });
           JS
-          cd /tmp/ocrtest && node smoke.js
+          # Hosted PWA: the archived .traineddata.gz files are loaded compressed.
+          node /tmp/ocrtest/smoke.js "$GITHUB_WORKSPACE/www" true
+          # Android APK: assert actual AGP-transformed (plain .traineddata) files work.
+          python3 - "$GITHUB_WORKSPACE/android/app/build/outputs/apk/debug/app-debug.apk" "$WORK/apk" <<'PY'
+          import pathlib, sys, zipfile
+          apk, root = sys.argv[1], pathlib.Path(sys.argv[2])
+          prefixes = ('assets/public/core/',)
+          wanted = {f'assets/public/lang_best/{lang}.traineddata' for lang in ('eng', 'fas', 'ara')}
+          with zipfile.ZipFile(apk) as z:
+              names = set(z.namelist())
+              missing = sorted(wanted - names)
+              if missing:
+                  raise SystemExit('APK missing native language models: ' + ', '.join(missing))
+              entries = [n for n in names if n.startswith(prefixes) and not n.endswith('/')]
+              entries += sorted(wanted)
+              for name in entries:
+                  dest = root / name.removeprefix('assets/public/')
+                  dest.parent.mkdir(parents=True, exist_ok=True)
+                  dest.write_bytes(z.read(name))
+          print('extracted', len(entries), 'exact APK core/model entries for native OCR test')
+          PY
+          node /tmp/ocrtest/smoke.js "$WORK/apk" false
 
       - name: Upload build artifact (always)
         if: always()
@@ -180,20 +202,21 @@ jobs:
           if-no-files-found: warn
 
       - name: Publish GitHub Release
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -e
           mkdir -p dist
-          cp android/app/build/outputs/apk/debug/app-debug.apk dist/case-ocr-v1.0.0-debug.apk
-          (cd dist && sha256sum case-ocr-v1.0.0-debug.apk > case-ocr-v1.0.0-debug.apk.sha256)
+          cp android/app/build/outputs/apk/debug/app-debug.apk dist/case-ocr-v2.0.0-debug.apk
+          (cd dist && sha256sum case-ocr-v2.0.0-debug.apk > case-ocr-v2.0.0-debug.apk.sha256)
           SHORT_SHA=$(git rev-parse --short HEAD)
           cat > dist/notes.md <<EOF
-          ## پرونده‌خوان v1.0.0 — APK دیباگ
+          ## پرونده‌خوان v2.0.0 — APK دیباگ
 
           اسکنر و استخراج متن پرونده قضایی — OCR کاملاً آفلاین (فارسی/عربی/انگلیسی)
 
-          **نصب:** فایل case-ocr-v1.0.0-debug.apk را روی گوشی دانلود کنید، روی آن بزنید و در صورت خواست سیستم‌عامل، «نصب از منابع ناشناخته» را مجاز کنید.
+          **نصب:** فایل case-ocr-v2.0.0-debug.apk را روی گوشی دانلود کنید، روی آن بزنید و در صورت خواست سیستم‌عامل، «نصب از منابع ناشناخته» را مجاز کنید.
 
           - package: ir.judge.caseocr
           - minSdk 22 (اندروید ۵٫۱ به بالا)، targetSdk 34
@@ -202,11 +225,10 @@ jobs:
           - بیلد شده از کامیت $SHORT_SHA توسط GitHub Actions
           - فایل .sha256 برای بررسی یکپارچگی دانلود همراه است
           EOF
-          gh release delete v1.0.0 --cleanup-tag --yes >/dev/null 2>&1 || true
-          gh release create v1.0.0 \
+          gh release create v2.0.0 \
             --target "${{ github.sha }}" \
             --latest \
-            --title "case-ocr-app v1.0.0 — پرونده‌خوان (debug APK)" \
+            --title "case-ocr-app v2.0.0 — پرونده‌خوان (debug APK)" \
             --notes-file dist/notes.md \
-            dist/case-ocr-v1.0.0-debug.apk \
-            dist/case-ocr-v1.0.0-debug.apk.sha256
+            dist/case-ocr-v2.0.0-debug.apk \
+            dist/case-ocr-v2.0.0-debug.apk.sha256

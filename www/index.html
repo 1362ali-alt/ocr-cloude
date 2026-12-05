@@ -58,12 +58,13 @@ textarea{min-height:90px;resize:vertical}
 <div class="card">
   <div class="row">
     <div style="flex:1;min-width:150px"><label>زبان OCR</label>
-      <select id="lang"><option value="fas+eng">فارسی + انگلیسی (پیشنهادی)</option><option value="fas+ara+eng">فارسی + عربی + انگلیسی</option><option value="ara+eng">عربی + انگلیسی</option><option value="eng">انگلیسی</option></select></div>
+      <select id="lang"><option value="fas">فارسی (انگلیسی به‌صورت خودکار)</option><option value="ara">عربی (انگلیسی به‌صورت خودکار)</option><option value="eng">فقط انگلیسی</option></select></div>
     <div style="flex:1;min-width:150px"><label>بهبود تصویر</label>
       <select id="enh"><option value="auto">خودکار (پیشنهادی)</option><option value="bw">سیاه‌وسفید قوی (برای سایه/کپی تیره)</option><option value="gray">فقط خاکستری</option></select></div>
   </div>
   <div class="row" style="margin-top:8px">
     <label><input type="checkbox" id="tables" checked> تشخیص ستون/جدول با ‹ | ›</label>
+    <label><input type="checkbox" id="mark" checked> علامت ⟦؟⟧ کنار ارقام مشکوک</label>
     <label><input type="checkbox" id="pg" checked> علامت‌گذاری شروع هر صفحه</label>
   </div>
   <button class="big" id="go" style="width:100%;margin-top:10px" disabled>استخراج متن همه صفحات</button>

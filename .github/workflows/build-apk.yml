@@ -64,7 +64,7 @@ jobs:
             grep -q "launchable-activity: name='ir.judge.caseocr.MainActivity'" /tmp/badging.txt || fail no-launcher "launcher activity missing"
             grep -q "sdkVersion:'22'" /tmp/badging.txt || fail min-sdk "unexpected minSdk"
             grep -q "targetSdkVersion:'34'" /tmp/badging.txt || fail target-sdk "unexpected targetSdk"
-            grep -q "versionCode='2' versionName='2.0'" /tmp/badging.txt || fail app-version "expected v2.0 package version"
+            grep -q "versionCode='3' versionName='3.0'" /tmp/badging.txt || fail app-version "expected v3.0 package version"
             grep -q "application-label:'پرونده‌خوان'" /tmp/badging.txt || fail app-label "app label mismatch"
             echo "badging checks passed"
           else
@@ -121,6 +121,20 @@ jobs:
           BT="$(dirname "$(ls "$ANDROID_HOME"/build-tools/*/aapt | sort -V | tail -1)")"
           echo "Using build-tools: $BT"
           "$BT/apksigner" verify --verbose android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Verify v3 cloud privacy safeguards
+        run: |
+          set -e
+          grep -Fq "localStorage.getItem('engine')||'offline'" www/app.js
+          grep -Fq "sessionStorage.getItem('gkey')" www/app.js
+          grep -Fq "if(!ok)" www/app.js
+          grep -Fq "Google Cloud Vision" www/app.js
+          grep -Fq "const MODEL_GZIP=!NATIVE_ANDROID" www/app.js
+          if grep -Fq "localStorage.setItem('gkey'" www/app.js; then
+            echo "API keys must not be persisted in localStorage" >&2
+            exit 1
+          fi
+          echo "offline default, explicit cloud consent, session-only API key, Android gzip compatibility: OK"
 
       - name: OCR smoke test (PWA gzip models + exact packaged Android assets)
         run: |
@@ -208,27 +222,28 @@ jobs:
         run: |
           set -e
           mkdir -p dist
-          cp android/app/build/outputs/apk/debug/app-debug.apk dist/case-ocr-v2.0.0-debug.apk
-          (cd dist && sha256sum case-ocr-v2.0.0-debug.apk > case-ocr-v2.0.0-debug.apk.sha256)
+          cp android/app/build/outputs/apk/debug/app-debug.apk dist/case-ocr-v3.0.0-debug.apk
+          (cd dist && sha256sum case-ocr-v3.0.0-debug.apk > case-ocr-v3.0.0-debug.apk.sha256)
           SHORT_SHA=$(git rev-parse --short HEAD)
           cat > dist/notes.md <<EOF
-          ## پرونده‌خوان v2.0.0 — APK دیباگ
+          ## پرونده‌خوان v3.0.0 — APK دیباگ
 
-          اسکنر و استخراج متن پرونده قضایی — OCR کاملاً آفلاین (فارسی/عربی/انگلیسی)
+          اسکنر و استخراج متن پرونده قضایی — OCR آفلاین + گزینهٔ Cloud Vision (فارسی/عربی/انگلیسی)
 
-          **نصب:** فایل case-ocr-v2.0.0-debug.apk را روی گوشی دانلود کنید، روی آن بزنید و در صورت خواست سیستم‌عامل، «نصب از منابع ناشناخته» را مجاز کنید.
+          **نصب:** فایل case-ocr-v3.0.0-debug.apk را روی گوشی دانلود کنید، روی آن بزنید و در صورت خواست سیستم‌عامل، «نصب از منابع ناشناخته» را مجاز کنید.
 
           - package: ir.judge.caseocr
           - minSdk 22 (اندروید ۵٫۱ به بالا)، targetSdk 34
-          - مدل‌های زبانی فارسی/عربی/انگلیسی داخل APK هستند (کاملاً آفلاین)
+          - مدل‌های آفلاین فارسی/عربی/انگلیسی داخل APK هستند؛ حالت پیش‌فرض آفلاین است
+          - حالت ابری اختیاری: تصویرها با تأیید کاربر به Google Cloud Vision فرستاده می‌شوند و هزینه ممکن است اعمال شود
           - امضا: کلید دیباگ (فقط برای تست و استفاده شخصی — نه انتشار در گوگل‌پلی)
           - بیلد شده از کامیت $SHORT_SHA توسط GitHub Actions
           - فایل .sha256 برای بررسی یکپارچگی دانلود همراه است
           EOF
-          gh release create v2.0.0 \
+          gh release create v3.0.0 \
             --target "${{ github.sha }}" \
             --latest \
-            --title "case-ocr-app v2.0.0 — پرونده‌خوان (debug APK)" \
+            --title "case-ocr-app v3.0.0 — پرونده‌خوان (debug APK)" \
             --notes-file dist/notes.md \
-            dist/case-ocr-v2.0.0-debug.apk \
-            dist/case-ocr-v2.0.0-debug.apk.sha256
+            dist/case-ocr-v3.0.0-debug.apk \
+            dist/case-ocr-v3.0.0-debug.apk.sha256

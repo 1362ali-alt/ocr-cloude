@@ -134,8 +134,7 @@ function segmentLines(cv){
 
 /* ---------- OCR ---------- */
 const LANGDIR='lang_best';
-// The Android asset merger expands .gz files and removes that suffix. Keep
-// gzip enabled for the hosted PWA, but request plain .traineddata in Capacitor.
+// Gradle expands .gz language assets on Android; hosted PWA continues to use gzip.
 const NATIVE_ANDROID=location.hostname==='localhost'||!!(window.Capacitor&&window.Capacitor.isNativePlatform?.());
 const MODEL_GZIP=!NATIVE_ANDROID;
 let pool=null,poolKey='';
@@ -193,24 +192,75 @@ async function ocrPage(P,p,mode,useTables,mark){
     if(prev&&(c.y0-prev.y1)>c.mh*1.1)out.push('');out.push(t);prev=c;});
   return fixText(out.join('\n'));
 }
+
+/* ---------- OCR ابری گوگل (Cloud Vision) ---------- */
+const KEY=()=>sessionStorage.getItem('gkey')||'';
+localStorage.removeItem('gkey'); // remove keys saved by older builds
+async function cloudImage(p){
+  const bmp=await loadBitmap(p.blob),L=2800,sc=Math.min(1,L/Math.max(bmp.width,bmp.height));
+  const w=Math.round(bmp.width*sc),h=Math.round(bmp.height*sc),rot=p.rot%180!==0,c=document.createElement('canvas');
+  c.width=rot?h:w;c.height=rot?w:h;const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);
+  x.translate(c.width/2,c.height/2);x.rotate(p.rot*Math.PI/180);x.drawImage(bmp,-w/2,-h/2,w,h);
+  bmp.close&&bmp.close();
+  return new Promise((resolve,reject)=>c.toBlob(b=>{
+    if(!b){reject(new Error('آماده‌سازی تصویر برای OCR ابری ناموفق بود'));return;}
+    const f=new FileReader();f.onerror=()=>reject(new Error('خواندن تصویر ناموفق بود'));
+    f.onload=()=>resolve(f.result.split(',')[1]);f.readAsDataURL(b);
+  },'image/jpeg',.9));
+}
+async function cloudOcr(p,key){
+  const content=await cloudImage(p);
+  const res=await fetch('https://vision.googleapis.com/v1/images:annotate?key='+encodeURIComponent(key),{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({requests:[{image:{content},features:[{type:'DOCUMENT_TEXT_DETECTION'}],imageContext:{languageHints:['fa','ar','en']}}]})});
+  const j=await res.json();
+  if(!res.ok)throw new Error(j.error&&j.error.message||('HTTP '+res.status));
+  const r=j.responses&&j.responses[0];if(r&&r.error)throw new Error(r.error.message);
+  const text=fixText((r&&r.fullTextAnnotation&&r.fullTextAnnotation.text||'').trim());
+  if(!text)throw new Error('متنی از تصویر دریافت نشد');
+  return text;
+}
+async function ocrAuto(P,p,mode,tb,mk,eng,key){
+  const online=navigator.onLine&&!!key;
+  if(eng!=='offline'&&online){
+    try{const t=await cloudOcr(p,key);p.via='☁';return t;}
+    catch(e){console.warn('cloud failed',e);p.via='';if(eng==='online')throw e;lastCloudErr=e.message;}
+  }else if(eng==='online')throw new Error(key?'اینترنت قطع است':'کلید گوگل وارد نشده');
+  p.via='📴';return ocrPage(P,p,mode,tb,mk);
+}
+let lastCloudErr='';
 let results=[];
 $('go').onclick=async()=>{
-  if(busy||!pages.length)return;busy=true;$('go').disabled=true;
+  if(busy||!pages.length)return;
+  const selectedEngine=$('engine').value;
+  if(selectedEngine==='online'&&(!navigator.onLine||!KEY())){
+    $('status').textContent=navigator.onLine?'برای OCR آنلاین، کلید Cloud Vision را وارد کنید.':'برای OCR آنلاین به اینترنت نیاز است.';
+    return;
+  }
+  if(selectedEngine!=='offline'&&navigator.onLine&&KEY()){
+    const ok=confirm('حریم خصوصی و هزینه: تصویر هر صفحه برای OCR به Google Cloud Vision ارسال می‌شود و ممکن است هزینهٔ API داشته باشد. فقط اگر مجاز به ارسال این پرونده هستید و کلید API را محدود کرده‌اید ادامه دهید. موافقید؟');
+    if(!ok){
+      if(selectedEngine==='online'){$('status').textContent='ارسال آنلاین لغو شد؛ هیچ تصویری ارسال نشد.';return;}
+      $('engine').value='offline';localStorage.setItem('engine','offline');
+      $('status').textContent='ارسال ابری لغو شد؛ این اجرا فقط آفلاین انجام می‌شود.';
+    }
+  }
+  const runEngine=$('engine').value,runKey=KEY();
+  busy=true;$('go').disabled=true;
   const t0=performance.now(),lang=$('lang').value,mode=$('enh').value,tb=$('tables').checked,mk=$('mark').checked;
   const n=Math.max(2,Math.min(4,(navigator.hardwareConcurrency||4)-1));
   $('status').textContent='بارگذاری موتور OCR…';
   try{
-    const P=await getPool(lang,n);let done=0;results=new Array(pages.length);const total=pages.length;
+    const needOff=runEngine!=='online';const P=needOff?await getPool(lang,n):null;let done=0;results=new Array(pages.length);const total=pages.length;
     let next=0;
     const worker=async()=>{ // صفحه‌ها یکی‌یکی (ترتیب) ولی خط‌هایشان موازی
       while(next<total){const i=next++,p=pages[i];
-        try{p.status='…';render();results[i]=await ocrPage(P,p,mode,tb,mk);p.status='✓';}
-        catch(e){console.error(e);results[i]='[خطا در این صفحه]';p.status='✗';}
+        try{p.status='…';render();results[i]=await ocrAuto(P,p,mode,tb,mk,runEngine,runKey);p.status=(p.via||'')+'✓';}
+        catch(e){console.error(e);results[i]='[خطا در این صفحه: '+e.message+']';p.status='✗';}
         done++;$('bar').style.width=(done/total*100)+'%';
         $('status').textContent=`${done.toLocaleString('fa')} از ${total.toLocaleString('fa')} صفحه`;assemble();render();}
     };
     await Promise.all([worker(),worker()]);
-    $('status').textContent=`پایان در ${((performance.now()-t0)/1000).toFixed(0)} ثانیه`;
+    $('status').textContent=`پایان در ${((performance.now()-t0)/1000).toFixed(0)} ثانیه`+(lastCloudErr?` — خطای OCR ابری (آفلاین جایگزین شد): ${lastCloudErr}`:'');lastCloudErr='';
   }catch(e){console.error(e);$('status').textContent='خطا: '+e.message;}
   busy=false;render();
 };
@@ -230,6 +280,8 @@ $('copyAll').onclick=()=>copy((P.value.trim()?P.value.trim()+'\n\n---\n\n':'')+$
 $('copyTxt').onclick=()=>copy($('out').value,'متن کپی شد');
 $('dl').onclick=()=>{const b=new Blob(['\ufeff'+$('out').value],{type:'text/plain;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='case-text.txt';a.click();};
 
+const gk=$('gkey');gk.value=KEY();gk.onchange=()=>{sessionStorage.setItem('gkey',gk.value.trim());};
+$('engine').value=localStorage.getItem('engine')||'offline';$('engine').onchange=()=>localStorage.setItem('engine',$('engine').value);
 /* ---------- آفلاین ---------- */
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 const net=()=>$('net').textContent=navigator.onLine?'آنلاین (OCR آفلاین است)':'آفلاین';net();addEventListener('online',net);addEventListener('offline',net);

@@ -62,6 +62,10 @@ textarea{min-height:90px;resize:vertical}
     <div style="flex:1;min-width:150px"><label>بهبود تصویر</label>
       <select id="enh"><option value="auto">خودکار (پیشنهادی)</option><option value="bw">سیاه‌وسفید قوی (برای سایه/کپی تیره)</option><option value="gray">فقط خاکستری</option></select></div>
   </div>
+  <div class="row" style="margin-top:8px"><div style="flex:1;min-width:150px"><label>روش OCR</label>
+      <select id="engine"><option value="offline">فقط آفلاین (پیش‌فرض؛ تصویر از دستگاه خارج نمی‌شود)</option><option value="hybrid">ترکیبی: آنلاین گوگل، در غیر این‌صورت آفلاین</option><option value="online">فقط آنلاین (گوگل)</option></select></div>
+    <div style="flex:1;min-width:150px"><label>کلید Google Cloud Vision (اختیاری)</label><input type="password" id="gkey" dir="ltr" placeholder="کلید API محدودشده به Cloud Vision" autocomplete="off"></div></div>
+  <p style="margin:8px 0 0;padding:10px;border-radius:8px;border:1px solid var(--acc);font-size:12px;line-height:1.8">حریم خصوصی: حالت آنلاین/ترکیبی تصویر پرونده را به Google می‌فرستد و ممکن است هزینه داشته باشد. برای پروندهٔ محرمانه «فقط آفلاین» را انتخاب کنید. درخواست ابری فقط پس از تأیید شما انجام می‌شود؛ کلید فقط در نشست جاری این زبانه نگهداری می‌شود و بهتر است در Google Cloud به Cloud Vision API محدود شود.</p>
   <div class="row" style="margin-top:8px">
     <label><input type="checkbox" id="tables" checked> تشخیص ستون/جدول با ‹ | ›</label>
     <label><input type="checkbox" id="mark" checked> علامت ⟦؟⟧ کنار ارقام مشکوک</label>
